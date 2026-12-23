@@ -469,6 +469,14 @@ public class CircleService extends Service {
             b.setPadding(Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10));
             b.setMaxLines(1);
         }
+        // 页签单独一行，换边/重圈/关闭放下一行，免得页签被挤到看不见字
+        card.addView(head);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        actionsLp.topMargin = Ui.dp(this, 6);
         Button flip = Ui.button(this, "换边", false);
         flip.setPadding(Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10));
         flip.setMaxLines(1);
@@ -482,30 +490,27 @@ public class CircleService extends Service {
             if (cardFullscreen) cardTopBeforeFull = cardAtTopOverride;
             positionCard(tab);
         });
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        flp.leftMargin = Ui.dp(this, 6);
-        head.addView(flip, flp);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        flp.leftMargin = 0;
+        actions.addView(flip, flp);
         Button again = Ui.button(this, "重圈", false);
         again.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
         again.setMaxLines(1);
         again.setOnClickListener(v -> recircle());
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         alp.leftMargin = Ui.dp(this, 6);
-        head.addView(again, alp);
+        actions.addView(again, alp);
         Button closeBtn = Ui.button(this, "关闭", false);
         closeBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
         closeBtn.setMaxLines(1);
         closeBtn.setOnClickListener(v -> close());
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         clp.leftMargin = Ui.dp(this, 6);
-        head.addView(closeBtn, clp);
-        card.addView(head);
+        actions.addView(closeBtn, clp);
+        card.addView(actions, actionsLp);
         LinearLayout fullRow = new LinearLayout(this);
         fullRow.setOrientation(LinearLayout.HORIZONTAL);
         Button cardFull = Ui.button(this, "全屏翻译", false);
@@ -627,6 +632,17 @@ public class CircleService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         sebLp.topMargin = Ui.dp(this, 6);
         card.addView(searchEngineBar, sebLp);
+        // 引擎按钮默认收起，点「当前引擎」那条展开/收起
+        searchEngineBar.setVisibility(View.GONE);
+        searchEngine.setCompoundDrawablesWithIntrinsicBounds(
+                0, 0, android.R.drawable.arrow_down_float, 0);
+        searchEngine.setOnClickListener(v -> {
+            boolean show = searchEngineBar.getVisibility() != View.VISIBLE;
+            searchEngineBar.setVisibility(show ? View.VISIBLE : View.GONE);
+            searchEngine.setCompoundDrawablesWithIntrinsicBounds(0, 0, show
+                    ? android.R.drawable.arrow_up_float
+                    : android.R.drawable.arrow_down_float, 0);
+        });
         refreshSearchEngineChips();
 
         cardContent = new FrameLayout(this);
@@ -953,6 +969,12 @@ public class CircleService extends Service {
         }
         if (searchEngine != null) {
             searchEngine.setVisibility(which == 0 ? View.VISIBLE : View.GONE);
+        }
+        // 离开搜索页时收起引擎按钮，翻译页不再显示它
+        if (which != 0 && searchEngineBar != null) {
+            searchEngineBar.setVisibility(View.GONE);
+            searchEngine.setCompoundDrawablesWithIntrinsicBounds(
+                    0, 0, android.R.drawable.arrow_down_float, 0);
         }
         if (which == 0) startSearch();
         else startTranslate();
