@@ -73,18 +73,35 @@ final class Net {
         }
     }
 
-    private static byte[] jpeg(Bitmap bmp) {
+    private static byte[] jpeg(Bitmap bmp) throws Fail {
+        // 图片为空/已回收/缩放内存不足时抛 Fail 走失败兜底，
+        // 不能让 NPE/OOM 在后台线程直接崩进程
+        if (bmp == null || bmp.isRecycled()
+                || bmp.getWidth() <= 0 || bmp.getHeight() <= 0) {
+            throw new Fail("图片已失效，重新圈选再试");
+        }
         Bitmap img = bmp;
         int max = 1600;
         if (Math.max(bmp.getWidth(), bmp.getHeight()) > max) {
             float sc = (float) max / Math.max(bmp.getWidth(), bmp.getHeight());
-            img = Bitmap.createScaledBitmap(bmp,
-                    Math.max(1, Math.round(bmp.getWidth() * sc)),
-                    Math.max(1, Math.round(bmp.getHeight() * sc)), true);
+            try {
+                img = Bitmap.createScaledBitmap(bmp,
+                        Math.max(1, Math.round(bmp.getWidth() * sc)),
+                        Math.max(1, Math.round(bmp.getHeight() * sc)), true);
+            } catch (Throwable t) {
+                throw new Fail("图片太大处理失败，圈小一点再试");
+            }
+            if (img == null) throw new Fail("图片处理失败，重新圈选再试");
         }
         ByteArrayOutputStream jpg = new ByteArrayOutputStream();
-        img.compress(Bitmap.CompressFormat.JPEG, 88, jpg);
+        boolean ok;
+        try {
+            ok = img.compress(Bitmap.CompressFormat.JPEG, 88, jpg);
+        } catch (Throwable t) {
+            ok = false;
+        }
         if (img != bmp) img.recycle(); // 缩放副本用完回收，别占内存
+        if (!ok || jpg.size() == 0) throw new Fail("图片处理失败，重新圈选再试");
         return jpg.toByteArray();
     }
 
@@ -473,6 +490,9 @@ final class Net {
                     note = "";
                 }
                 return new TranslateResult(out, engineName(m), note);
+            } catch (RuntimeException e) {
+                errs.add(engineName(m) + "：处理失败（"
+                        + e.getClass().getSimpleName() + "）");
             } catch (Fail f) {
                 errs.add(engineName(m) + "：" + f.getMessage());
             }
@@ -515,6 +535,9 @@ final class Net {
                     note = "";
                 }
                 return new LinesResult(out, engineName(m), note);
+            } catch (RuntimeException e) {
+                errs.add(engineName(m) + "：处理失败（"
+                        + e.getClass().getSimpleName() + "）");
             } catch (Fail f) {
                 errs.add(engineName(m) + "：" + f.getMessage());
             }
@@ -549,8 +572,9 @@ final class Net {
                 if (++consecFail >= 3 && done > 0) break;
                 if (done == 0) {
                     // 额度/连不上这类整路问题别逐行干等，立刻切下一路
-                    if (lastErr.contains("额度") || lastErr.contains("连不上")
-                            || lastErr.contains("频繁") || i >= 2) break;
+                    String err = lastErr == null ? "" : lastErr;
+                    if (err.contains("额度") || err.contains("连不上")
+                            || err.contains("频繁") || i >= 2) break;
                 }
             }
         }
@@ -649,7 +673,9 @@ final class Net {
                 .compile("&#(\\d+);").matcher(t);
         StringBuffer buf = new StringBuffer();
         while (num.find()) {
-            int cp = Integer.parseInt(num.group(1));
+            int cp;
+            try { cp = Integer.parseInt(num.group(1)); }
+            catch (NumberFormatException e) { cp = -1; }
             String ch = cp >= 0 && cp <= 0x10FFFF
                     ? new String(Character.toChars(cp)) : "";
             num.appendReplacement(buf,
@@ -968,6 +994,9 @@ final class Net {
     }
 
     static String translate(String apiKey, String original) throws Fail {
+        if (original == null || original.trim().isEmpty()) {
+            throw new Fail("没文字可译");
+        }
         return chat(apiKey,
                 "你是翻译。把用户给的文字译成简体中文，"
                         + "只输出译文，不要解释、不要加引号。原文已是中文就原样输出。",
@@ -981,9 +1010,11 @@ final class Net {
      */
     static List<String> translateLines(String apiKey, List<String> lines) throws Fail {
         StringBuilder numbered = new StringBuilder();
+        if (lines == null || lines.isEmpty()) throw new Fail("没文字可译");
         for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i) == null ? "" : lines.get(i);
             numbered.append("【").append(i + 1).append("】")
-                    .append(lines.get(i).replace("\n", " ")).append("\n");
+                    .append(line.replace("\n", " ")).append("\n");
         }
         String out = chat(apiKey,
                 "你是翻译。把用户给的每一行译成简体中文。严格保持编号格式："
@@ -995,7 +1026,9 @@ final class Net {
                 .compile("【(\\d+)】([^【]*)").matcher(out);
         int matched = 0;
         while (m.find()) {
-            int idx = Integer.parseInt(m.group(1)) - 1;
+            int idx;
+            try { idx = Integer.parseInt(m.group(1)) - 1; }
+            catch (NumberFormatException e) { continue; }
             String text = m.group(2).trim();
             if (idx >= 0 && idx < result.size() && !text.isEmpty()) {
                 result.set(idx, text);
@@ -1070,17 +1103,8 @@ final class Net {
     }
 
     private static String readAll(InputStream in) throws Exception {
-        if (in == null) return "";
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            String line;
-            // 上限放宽到 2M：旧版 64K 截断长译文 JSON/HTML，
-            // 解析失败还误报连不上
-            while ((line = r.readLine()) != null && sb.length() < 2000000) {
-                sb.append(line);
-            }
-        }
-        return sb.toString();
+        // 字符缓冲+2M 上限：单行超大响应也不会先把内存吃光；
+        // 同时保留换行（旧版 readLine 拼接把译文换行全吞了）
+        return readAllCap(in, 2000000);
     }
 }

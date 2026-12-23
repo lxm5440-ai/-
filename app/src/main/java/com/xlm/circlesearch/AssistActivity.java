@@ -19,7 +19,10 @@ public class AssistActivity extends Activity {
         if (!fromTile) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "请先在圈搜主页开启悬浮窗权限", Toast.LENGTH_SHORT).show();
-                startActivity(new Intent(this, MainActivity.class));
+                try {
+                    startActivity(new Intent(this, MainActivity.class));
+                } catch (Exception ignored) {
+                }
             } else {
                 BarService.hideTemporarily(3500);
                 Intent circle = new Intent(this, CircleService.class);

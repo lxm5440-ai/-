@@ -83,7 +83,15 @@ public class BarService extends Service {
             return START_NOT_STICKY;
         }
         instance = this;
-        startForeground(1, notification());
+        try {
+            startForeground(1, notification());
+        } catch (Exception e) {
+            // 前台服务被系统拦（后台启动限制等）时不崩，停掉等手动开
+            running = false;
+            if (instance == this) instance = null;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (bar == null) showBar();
         else applyBarLayout(); // 设置页调位置/宽度后实时生效
         running = true;
@@ -95,7 +103,7 @@ public class BarService extends Service {
 
     private Notification notification() {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        if (nm.getNotificationChannel("bar") == null) {
+        if (nm != null && nm.getNotificationChannel("bar") == null) {
             nm.createNotificationChannel(new NotificationChannel(
                     "bar", "圈搜长条", NotificationManager.IMPORTANCE_LOW));
         }
@@ -113,6 +121,11 @@ public class BarService extends Service {
 
     private void showBar() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (wm == null) {
+            running = false;
+            stopSelf();
+            return;
+        }
         FrameLayout touch = new FrameLayout(this);
         pill = new View(this);
         pill.setBackground(Ui.round(Color.argb(200, 40, 55, 70), 3, this));
@@ -336,8 +349,14 @@ public class BarService extends Service {
         vibrate();
         // 先藏长条再截屏，免得截进长条；兜底 3 秒覆盖截屏限流重试
         hideTemporarily(3000);
-        main.postDelayed(() ->
-                startService(new Intent(BarService.this, CircleService.class)), 80);
+        main.postDelayed(() -> {
+            try {
+                startService(new Intent(BarService.this, CircleService.class));
+            } catch (Exception e) {
+                Toast.makeText(BarService.this, "唤起圈选失败，请打开圈搜重试",
+                        Toast.LENGTH_SHORT).show();
+            }
+        }, 80);
     }
 
     private int rightDp() {
@@ -364,9 +383,14 @@ public class BarService extends Service {
     /** 真实屏幕尺寸（含手势条区）：贴最底不能用扣掉导航栏的高度。 */
     private android.graphics.Point screenSize() {
         if (Build.VERSION.SDK_INT >= 30 && wm != null) {
-            android.graphics.Rect b =
-                    wm.getCurrentWindowMetrics().getBounds();
-            return new android.graphics.Point(b.width(), b.height());
+            try {
+                android.graphics.Rect b =
+                        wm.getCurrentWindowMetrics().getBounds();
+                if (b.width() > 0 && b.height() > 0) {
+                    return new android.graphics.Point(b.width(), b.height());
+                }
+            } catch (Exception ignored) {
+            }
         }
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();

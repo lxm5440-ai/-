@@ -33,11 +33,14 @@ public class CircleTileService extends TileService {
             Toast.makeText(this, "请先在圈搜主页开启悬浮窗权限", Toast.LENGTH_SHORT).show();
             Intent i = new Intent(this, MainActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (Build.VERSION.SDK_INT >= 34) {
-                startActivityAndCollapse(android.app.PendingIntent.getActivity(
-                        this, 0, i, android.app.PendingIntent.FLAG_IMMUTABLE));
-            } else {
-                startActivityAndCollapse(i);
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startActivityAndCollapse(android.app.PendingIntent.getActivity(
+                            this, 0, i, android.app.PendingIntent.FLAG_IMMUTABLE));
+                } else {
+                    startActivityAndCollapse(i);
+                }
+            } catch (Exception ignored) {
             }
             return;
         }
@@ -54,9 +57,12 @@ public class CircleTileService extends TileService {
             Intent home = new Intent(this, AssistActivity.class);
             home.putExtra("from_tile", true);
             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivityAndCollapse(android.app.PendingIntent.getActivity(
-                    this, 1, home, android.app.PendingIntent.FLAG_IMMUTABLE
-                            | android.app.PendingIntent.FLAG_UPDATE_CURRENT));
+            try {
+                startActivityAndCollapse(android.app.PendingIntent.getActivity(
+                        this, 1, home, android.app.PendingIntent.FLAG_IMMUTABLE
+                                | android.app.PendingIntent.FLAG_UPDATE_CURRENT));
+            } catch (Exception ignored) {
+            }
         } else {
             try {
                 sendBroadcast(new Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS));

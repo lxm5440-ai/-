@@ -195,20 +195,26 @@ public class CircleService extends Service {
         if (imagePath != null && !imagePath.isEmpty()) {
             captureScheduled = true;
             IO.execute(() -> {
-                Bitmap b = BitmapFactory.decodeFile(imagePath);
+                Bitmap b = null;
+                try {
+                    b = BitmapFactory.decodeFile(imagePath);
+                } catch (Throwable ignored) {
+                    // 大图内存不足等：走读取失败兜底，不崩进程
+                }
                 try { new java.io.File(imagePath).delete(); } catch (Exception ignored) {}
+                Bitmap decoded = b;
                 main.post(() -> {
                     captureScheduled = false;
                     if (destroyed) {
-                        if (b != null) b.recycle();
+                        if (decoded != null) decoded.recycle();
                         return;
                     }
-                    if (b == null) {
+                    if (decoded == null) {
                         toastLong("读取拍照图片失败");
                         stopSelf();
                         return;
                     }
-                    shot = b;
+                    shot = decoded;
                     showLayer();
                 });
             });
@@ -217,7 +223,7 @@ public class CircleService extends Service {
         // delay_ms：测试按钮先启动本服务再回桌面，延迟截屏截到桌面
         long delay = intent != null ? intent.getLongExtra("delay_ms", 60) : 60;
         captureScheduled = true;
-        main.postDelayed(this::capture, Math.max(60, delay));
+        main.postDelayed(this::capture, Math.max(60, Math.min(delay, 5000)));
         return START_NOT_STICKY;
     }
 
@@ -226,10 +232,15 @@ public class CircleService extends Service {
         if (destroyed) return;
         A11yService svc = A11yService.instance;
         if (svc != null && Build.VERSION.SDK_INT >= 30) {
+            try {
             svc.takeScreenshot(0, getMainExecutor(),
                     new AccessibilityService.TakeScreenshotCallback() {
                         @Override
                         public void onSuccess(AccessibilityService.ScreenshotResult result) {
+                            if (result == null || result.getHardwareBuffer() == null) {
+                                if (!destroyed) captureBySu();
+                                return;
+                            }
                             if (destroyed) {
                                 try { result.getHardwareBuffer().close(); }
                                 catch (Exception ignored) {}
@@ -253,6 +264,7 @@ public class CircleService extends Service {
 
                         @Override
                         public void onFailure(int errorCode) {
+                            if (destroyed) return;
                             // 系统截屏限流（约 1 秒一次）：等一下重试无障碍，
                             // 不要直接走 root 弹窗让用户白折腾
                             if (errorCode == AccessibilityService
@@ -265,6 +277,9 @@ public class CircleService extends Service {
                             }
                         }
                     });
+            } catch (Exception e) {
+                captureBySu();
+            }
         } else {
             captureBySu();
         }
@@ -286,7 +301,11 @@ public class CircleService extends Service {
                     try (InputStream in = proc.getInputStream()) {
                         byte[] buf = new byte[65536];
                         int n;
-                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                        // 上限 64MB：异常输出把内存吃光前先停
+                        while ((n = in.read(buf)) > 0
+                                && bos.size() < 64 * 1024 * 1024) {
+                            bos.write(buf, 0, n);
+                        }
                     } catch (Exception ignored) {
                     }
                 });
@@ -299,12 +318,16 @@ public class CircleService extends Service {
                 if (bytes.length > 0) {
                     bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 if (p != null) p.destroyForcibly();
             }
             Bitmap result = bmp;
             main.post(() -> {
-                if (destroyed) return;
+                captureScheduled = false;
+                if (destroyed) {
+                    if (result != null) result.recycle();
+                    return;
+                }
                 if (result != null) {
                     shot = result;
                     showLayer();
@@ -320,6 +343,15 @@ public class CircleService extends Service {
     // ---------- 圈选层 ----------
     private void showLayer() {
         if (destroyed) return;
+        captureScheduled = false;
+        if (shot == null || shot.isRecycled()
+                || shot.getWidth() <= 0 || shot.getHeight() <= 0) {
+            BarService.onCaptureDone();
+            toastLong("截屏图已失效，重新触发一次");
+            stopSelf();
+            return;
+        }
+        if (root != null) return; // 已在显示，不重复挂层
         // 截图已拿到，长条可以恢复（它在圈选层下面，不挡操作）
         BarService.onCaptureDone();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -414,8 +446,21 @@ public class CircleService extends Service {
         topLp.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 48));
         root.addView(top, topLp);
 
-        buildCard();
-        buildAdjustBar();
+        try {
+            buildCard();
+            buildAdjustBar();
+        } catch (Throwable t) {
+            // WebView 被停用/组件缺失等：明说并收尾，不崩
+            root = null;
+            if (webView != null) {
+                try { webView.destroy(); } catch (Throwable ignored) {}
+                webView = null;
+            }
+            BarService.onCaptureDone();
+            toastLong("圈选层打开失败（WebView 异常），重启手机再试");
+            stopSelf();
+            return;
+        }
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -446,6 +491,7 @@ public class CircleService extends Service {
         } catch (Exception e) {
             // 截屏期间悬浮窗权限被收回等：明说，不崩
             root = null;
+            rootParams = null;
             toastLong("悬浮窗权限没了，先给圈搜悬浮窗权限再试");
             stopSelf();
             return;
@@ -704,12 +750,25 @@ public class CircleService extends Service {
                     android.webkit.WebResourceRequest req,
                     android.webkit.WebResourceError err) {
                 // 主页面加载失败别留白屏：明说+重试/分享兜底
-                if (req.isForMainFrame()) {
+                if (req != null && req.isForMainFrame()) {
                     searchStarted = false;
                     setSearchStatus("结果页加载失败（网络不通或被拦）。"
                             + "点重试，或分享到 Lens 应用。", false);
                     showSearchFallback();
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // WebView 渲染进程崩了不连带整个应用崩：明说+重试兜底
+                searchStarted = false;
+                if (!destroyed) {
+                    setSearchStatus("结果页渲染进程崩了。点重试，或分享到 Lens 应用。",
+                            false);
+                    showSearchFallback();
+                }
+                return true;
             }
 
             @Override
@@ -943,7 +1002,9 @@ public class CircleService extends Service {
 
     /** 按方框（圈选层坐标）裁剪；view 尺寸取 drawView 当前尺寸。 */
     private boolean updateCrop(RectF rect) {
-        if (shot == null || drawView == null
+        if (rect == null || shot == null || shot.isRecycled()
+                || shot.getWidth() <= 0 || shot.getHeight() <= 0
+                || drawView == null
                 || drawView.getWidth() == 0 || drawView.getHeight() == 0) return false;
         RectF r = new RectF(rect);
         r.sort();
@@ -953,7 +1014,12 @@ public class CircleService extends Service {
         int y = clamp(Math.round(r.top * sy), 0, shot.getHeight() - 1);
         int w = clamp(Math.round(r.width() * sx), 1, shot.getWidth() - x);
         int h = clamp(Math.round(r.height() * sy), 1, shot.getHeight() - y);
-        crop = Bitmap.createBitmap(shot, x, y, w, h);
+        try {
+            crop = Bitmap.createBitmap(shot, x, y, w, h);
+        } catch (Throwable t) {
+            return false; // 内存不足等：不崩，用户调小方框再试
+        }
+        if (crop == null) return false;
         lastRect = r;
         return true;
     }
@@ -994,6 +1060,8 @@ public class CircleService extends Service {
             enterAdjust(new RectF(lastRect));
             return;
         }
+        if (tabSearch == null || tabTranslate == null || tabShot == null
+                || cardContent == null) return;
         tab = which;
         getSharedPreferences("circle_search", MODE_PRIVATE)
                 .edit().putInt("last_tab", which).apply();
@@ -1019,7 +1087,7 @@ public class CircleService extends Service {
         // 离开搜索页时收起引擎按钮，翻译页不再显示它
         if (which != 0 && searchEngineBar != null) {
             searchEngineBar.setVisibility(View.GONE);
-            searchEngine.setCompoundDrawablesWithIntrinsicBounds(
+            if (searchEngine != null) searchEngine.setCompoundDrawablesWithIntrinsicBounds(
                     0, 0, android.R.drawable.arrow_down_float, 0);
         }
         if (which == 0) startSearch();
@@ -1499,11 +1567,13 @@ public class CircleService extends Service {
             toast("识别启动失败，再试一次");
             return;
         }
+        try {
         recognizer.process(InputImage.fromBitmap(crop, 0))
                 .addOnSuccessListener(result -> {
                     recognizer.close();
                     if (destroyed || gen != cropGen) return;
-                    ocrText = result.getText().trim();
+                    ocrText = result == null || result.getText() == null
+                            ? "" : result.getText().trim();
                     main.post(() -> refreshSmartScan(ocrText));
                     if (ocrText.isEmpty()) {
                         toast("没识别到文字，调大方框再复制");
@@ -1517,6 +1587,10 @@ public class CircleService extends Service {
                         toast("识别失败，再试一次");
                     }
                 });
+        } catch (Throwable t) {
+            try { recognizer.close(); } catch (Throwable ignored) {}
+            toast("识别启动失败，再试一次");
+        }
     }
 
     // ---------- 自由截图（单独一块，与搜索/翻译并列） ----------
@@ -1875,6 +1949,12 @@ public class CircleService extends Service {
             public void onSuccess(Net.SearchResult r, String note) {
                 main.post(() -> {
                     if (destroyed || gen != cropGen || webView == null) return;
+                    if (r == null || r.url == null || r.url.isEmpty()) {
+                        searchStarted = false;
+                        setSearchStatus("没拿到结果页，点重试。", false);
+                        showSearchFallback();
+                        return;
+                    }
                     lensUrl = r.url;
                     SearchCoordinator.syncCookies(r);
                     if (searchEngine != null) {
@@ -1882,7 +1962,13 @@ public class CircleService extends Service {
                                 + (note != null ? "（" + note + "）" : ""));
                     }
                     setSearchStatus("", true);
-                    webView.loadUrl(r.url);
+                    try {
+                        webView.loadUrl(r.url);
+                    } catch (Throwable t) {
+                        searchStarted = false;
+                        setSearchStatus("结果页打开失败，点重试。", false);
+                        showSearchFallback();
+                    }
                 });
             }
 
@@ -1900,13 +1986,19 @@ public class CircleService extends Service {
     }
 
     private void setSearchStatus(String text, boolean hideOverlay) {
-        searchStatus.setText(text);
+        if (searchStatus == null) return;
+        searchStatus.setText(text == null ? "" : text);
         View overlay = (View) searchStatus.getParent();
-        overlay.setVisibility(hideOverlay ? View.GONE : View.VISIBLE);
-        if (!hideOverlay) searchActions.removeAllViews();
+        if (overlay != null) {
+            overlay.setVisibility(hideOverlay ? View.GONE : View.VISIBLE);
+        }
+        if (!hideOverlay && searchActions != null) {
+            searchActions.removeAllViews();
+        }
     }
 
     private void showSearchFallback() {
+        if (searchActions == null) return;
         searchActions.removeAllViews();
         Button retry = Ui.button(this, "重试", true);
         retry.setPadding(Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10));
@@ -1996,16 +2088,25 @@ public class CircleService extends Service {
             fullRetry.setVisibility(View.VISIBLE);
             return;
         }
+        try {
         recognizer.process(InputImage.fromBitmap(shot, 0))
                 .addOnSuccessListener(result -> {
                     if (destroyed || gen != fullGen) {
                         recognizer.close(); return;
                     }
                     recognizer.close();
+                    if (result == null || result.getTextBlocks() == null) {
+                        fullStarted = false;
+                        fullStatus.setText("整屏没识别到文字，重新圈选试试。");
+                        fullRetry.setVisibility(View.VISIBLE);
+                        return;
+                    }
                     for (com.google.mlkit.vision.text.Text.TextBlock block
                             : result.getTextBlocks()) {
+                        if (block == null || block.getLines() == null) continue;
                         for (com.google.mlkit.vision.text.Text.Line line
                                 : block.getLines()) {
+                            if (line == null || line.getText() == null) continue;
                             String text = line.getText().trim();
                             android.graphics.Rect box = line.getBoundingBox();
                             if (!text.isEmpty() && box != null
@@ -2060,13 +2161,18 @@ public class CircleService extends Service {
                         try {
                             Net.LinesResult res =
                                     Net.translateLinesAdaptive(key, lines, mode);
+                            if (res == null || res.lines == null) {
+                                throw new Net.Fail("整屏译文对不齐，再试一次");
+                            }
                             List<String> out = res.lines;
                             main.post(() -> {
                                 if (destroyed || gen != fullGen) return;
                                 int done = 0;
                                 for (int i = 0; i < need.size(); i++) {
                                     String orig = need.get(i).original;
-                                    String trText = out.get(i);
+                                    String trText = i < out.size()
+                                            && out.get(i) != null
+                                            ? out.get(i) : orig;
                                     need.get(i).translated = trText;
                                     if (!trText.equals(orig)) {
                                         done++;
@@ -2075,9 +2181,9 @@ public class CircleService extends Service {
                                 }
                                 // 部分行没对齐就明说几行，不装全译好
                                 setFullEngineBadge("翻译引擎：" + res.engine
-                                        + (res.note.isEmpty() ? "" : "（" + res.note + "）"));
+                                        + (res.note == null || res.note.isEmpty() ? "" : "（" + res.note + "）"));
                                 fullStatus.setText("当前翻译：" + res.engine
-                                        + (res.note.isEmpty() ? "" : "（" + res.note + "）")
+                                        + (res.note == null || res.note.isEmpty() ? "" : "（" + res.note + "）")
                                         + (done >= need.size()
                                         ? "。全屏翻译好了，共 " + fullItems.size()
                                                 + " 行。"
@@ -2091,13 +2197,15 @@ public class CircleService extends Service {
                                 }
                                 fullView.invalidate();
                             });
-                        } catch (Net.Fail f) {
+                        } catch (Throwable t) {
+                            String msg = t instanceof Net.Fail
+                                    ? t.getMessage() : "整屏翻译处理失败，再试一次";
                             main.post(() -> {
                                 if (destroyed || gen != fullGen) return;
                                 fullStarted = false;
                                 setFullEngineBadge("翻译失败，点取消重试");
-                                fullStatus.setText(f.getMessage());
-                                toastLong(f.getMessage());
+                                fullStatus.setText(msg);
+                                toastLong(msg);
                                 fullRetry.setVisibility(View.VISIBLE);
                                 fullView.invalidate();
                             });
@@ -2112,6 +2220,12 @@ public class CircleService extends Service {
                     toastLong("整屏识别失败，点取消后重试");
                     fullRetry.setVisibility(View.VISIBLE);
                 });
+        } catch (Throwable t) {
+            try { recognizer.close(); } catch (Throwable ignored) {}
+            fullStarted = false;
+            fullStatus.setText("整屏识别启动失败，再试一次。");
+            fullRetry.setVisibility(View.VISIBLE);
+        }
     }
 
     private boolean needsTranslate(String text) {
@@ -2189,11 +2303,13 @@ public class CircleService extends Service {
                                 ? ans : ("问：" + customQuestion + "\n\n" + ans));
                     }
                 });
-            } catch (Net.Fail f) {
+            } catch (Throwable t) {
+                String msg = t instanceof Net.Fail
+                        ? t.getMessage() : "处理失败，稍后再试";
                 main.post(() -> {
                     if (destroyed || gen != cropGen) return;
                     if (translateText != null) {
-                        translateText.setText("AI 请求失败：" + f.getMessage());
+                        translateText.setText("AI 请求失败：" + msg);
                     }
                 });
             }
@@ -2330,10 +2446,13 @@ public class CircleService extends Service {
                             public void onSuccess(AccessibilityService.ScreenshotResult res) {
                                 Bitmap b = null;
                                 try {
-                                    android.hardware.HardwareBuffer hb = res.getHardwareBuffer();
-                                    b = Bitmap.wrapHardwareBuffer(hb, res.getColorSpace());
-                                    if (b != null) b = b.copy(Bitmap.Config.ARGB_8888, false);
-                                    hb.close();
+                                    android.hardware.HardwareBuffer hb =
+                                            res == null ? null : res.getHardwareBuffer();
+                                    if (hb != null) {
+                                        b = Bitmap.wrapHardwareBuffer(hb, res.getColorSpace());
+                                        if (b != null) b = b.copy(Bitmap.Config.ARGB_8888, false);
+                                        hb.close();
+                                    }
                                 } catch (Exception ignored) {}
                                 final Bitmap next = b;
                                 main.post(() -> {
@@ -2483,6 +2602,7 @@ public class CircleService extends Service {
         @Override
         protected void onDraw(Canvas canvas) {
             float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
             float r = h / 2f;
             float inset = Ui.dp(getContext(), 1.2f);
             rect.set(inset, inset, w - inset, h - inset);
@@ -2546,7 +2666,9 @@ public class CircleService extends Service {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            if (shot == null || fullItems.isEmpty()) return;
+            if (shot == null || shot.isRecycled() || fullItems.isEmpty()
+                    || shot.getWidth() <= 0 || shot.getHeight() <= 0
+                    || getWidth() <= 0 || getHeight() <= 0) return;
             float sx = (float) getWidth() / shot.getWidth();
             float sy = (float) getHeight() / shot.getHeight();
             for (FullItem it : fullItems) {
@@ -2564,13 +2686,14 @@ public class CircleService extends Service {
                     android.text.StaticLayout layout = null;
                     for (int i = 0; i < 6; i++) {
                         textPaint.setTextSize(size);
-                        w = Math.min(avail, Math.max(Ui.dp(getContext(), 60),
-                                Math.max(r.width(),
-                                        textPaint.measureText(it.translated)
-                                                + Ui.dp(getContext(), 10))));
+                        w = Math.max(Ui.dp(getContext(), 40),
+                                Math.min(Math.max(avail, Ui.dp(getContext(), 40)),
+                                        Math.max(r.width(),
+                                                textPaint.measureText(it.translated)
+                                                        + Ui.dp(getContext(), 10))));
                         layout = android.text.StaticLayout.Builder
                                 .obtain(it.translated, 0, it.translated.length(),
-                                        textPaint, Math.round(w))
+                                        textPaint, Math.max(1, Math.round(w)))
                                 .setLineSpacing(0, 1.05f).build();
                         if (layout.getHeight() <= r.height() * 1.9f
                                 || size <= Ui.dp(getContext(), 10)) break;
@@ -2721,13 +2844,15 @@ public class CircleService extends Service {
             addTranslateAction("去搜索", true, v -> switchTab(0));
             return;
         }
+        try {
         recognizer.process(InputImage.fromBitmap(crop, 0))
                 .addOnSuccessListener(result -> {
                     if (destroyed || gen != cropGen) {
                         recognizer.close();
                         return;
                     }
-                    ocrText = result.getText().trim();
+                    ocrText = result == null || result.getText() == null
+                            ? "" : result.getText().trim();
                     main.post(() -> refreshSmartScan(ocrText));
                     recognizer.close();
                     if (ocrText.isEmpty()) {
@@ -2749,6 +2874,9 @@ public class CircleService extends Service {
                         try {
                             Net.TranslateResult res =
                                     Net.translateAdaptive(key, ocrText, mode);
+                            if (res == null || res.text == null) {
+                                throw new Net.Fail("没返回译文，再试一次");
+                            }
                             String out = res.text;
                             main.post(() -> {
                                 if (destroyed || gen != cropGen) return;
@@ -2756,7 +2884,7 @@ public class CircleService extends Service {
                                 if (translateEngine != null) {
                                     translateEngine.setText("当前翻译："
                                             + res.engine
-                                            + (res.note.isEmpty() ? ""
+                                            + (res.note == null || res.note.isEmpty() ? ""
                                                     : "（" + res.note + "）"));
                                 }
                                 translateText.setText("译文：\n" + out
@@ -2769,7 +2897,10 @@ public class CircleService extends Service {
                                 addTranslateAction("用 Lens 翻译", false,
                                         v -> switchTab(0));
                             });
-                        } catch (Net.Fail f) {
+                        } catch (Throwable t) {
+                            String msg = t instanceof Net.Fail
+                                    ? t.getMessage()
+                                    : "翻译处理失败，稍后再试";
                             main.post(() -> {
                                 if (destroyed || gen != cropGen) return;
                                 translateStarted = false;
@@ -2777,7 +2908,7 @@ public class CircleService extends Service {
                                     translateEngine.setText(
                                             "当前翻译：Lens 兜底（前面引擎都失败）");
                                 }
-                                translateText.setText(f.getMessage()
+                                translateText.setText(msg
                                         + "\n\n原文：\n" + ocrText);
                                 translateActions.removeAllViews();
                                 addTranslateAction("重试翻译", true,
@@ -2795,6 +2926,12 @@ public class CircleService extends Service {
                     translateText.setText("识别失败，再圈一次，或切到「搜索」。");
                     addTranslateAction("去搜索", true, v -> switchTab(0));
                 });
+        } catch (Throwable t) {
+            try { recognizer.close(); } catch (Throwable ignored) {}
+            translateStarted = false;
+            translateText.setText("识别启动失败，再圈一次，或切到「搜索」。");
+            addTranslateAction("去搜索", true, v -> switchTab(0));
+        }
     }
 
     private void addTranslateAction(String label, boolean primary,
@@ -2812,10 +2949,15 @@ public class CircleService extends Service {
     }
 
     private void copy(String text) {
-        ClipboardManager cm =
-                (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        cm.setPrimaryClip(ClipData.newPlainText("圈搜", text));
-        toast("已复制");
+        if (text == null) return;
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm == null) return;
+            cm.setPrimaryClip(ClipData.newPlainText("圈搜", text));
+            toast("已复制");
+        } catch (Exception ignored) {
+        }
     }
 
     private void toast(String text) {
@@ -2845,10 +2987,18 @@ public class CircleService extends Service {
             root = null;
         }
         if (webView != null) {
-            webView.stopLoading();
-            webView.destroy();
+            try {
+                webView.stopLoading();
+                if (webView.getParent() instanceof android.view.ViewGroup) {
+                    ((android.view.ViewGroup) webView.getParent())
+                            .removeView(webView);
+                }
+                webView.destroy();
+            } catch (Throwable ignored) {
+            }
             webView = null;
         }
+        main.removeCallbacksAndMessages(null);
         shot = null;
         crop = null;
         scrollFollowOn = false;

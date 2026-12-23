@@ -23,10 +23,18 @@ final class SearchCoordinator {
     private SearchCoordinator() {}
 
     static String cookiesFor(String... hosts) {
-        CookieManager cm = CookieManager.getInstance();
+        CookieManager cm;
+        try {
+            cm = CookieManager.getInstance();
+        } catch (Throwable t) {
+            return ""; // WebView 被停用时取 Cookie 会抛，不能崩
+        }
+        if (cm == null || hosts == null) return "";
         Map<String, String> merged = new LinkedHashMap<>();
         for (String host : hosts) {
-            String raw = cm.getCookie(host);
+            if (host == null) continue;
+            String raw;
+            try { raw = cm.getCookie(host); } catch (Throwable t) { continue; }
             if (raw == null) continue;
             for (String part : raw.split(";")) {
                 String kv = part.trim();
@@ -45,11 +53,15 @@ final class SearchCoordinator {
 
     static void syncCookies(Net.SearchResult r) {
         if (r == null || r.setCookies == null || r.setCookies.isEmpty()) return;
-        CookieManager cm = CookieManager.getInstance();
-        for (String sc : r.setCookies) {
-            cm.setCookie(r.cookieHost, sc);
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            if (cm == null) return;
+            for (String sc : r.setCookies) {
+                if (sc != null) cm.setCookie(r.cookieHost, sc);
+            }
+            cm.flush();
+        } catch (Throwable ignored) {
         }
-        cm.flush();
     }
 
     static String currentMode(Context c) {
@@ -58,13 +70,19 @@ final class SearchCoordinator {
     }
 
     static void execute(ExecutorService io, String mode, Bitmap img, Callback cb) {
+        if (cb == null) return;
+        if (io == null || img == null || img.isRecycled()) {
+            cb.onFailure("当前引擎：图片已失效", "图片已失效，重新圈选再试。");
+            return;
+        }
         String gCookies = cookiesFor("https://google.com",
                 "https://www.google.com", "https://lens.google.com");
         String bCookies = cookiesFor("https://cn.bing.com", "https://www.bing.com");
         String yCookies = cookiesFor("https://yandex.com", "https://yandex.ru");
         String tCookies = cookiesFor("https://tineye.com");
 
-        io.execute(() -> {
+        try {
+            io.execute(() -> {
             if (Net.SEARCH_AUTO.equals(mode)) {
                 cb.onProgress("当前引擎：检测谷歌中…",
                         "正在上传谷歌 Lens…连不上自动切必应识图（国内直连）");
@@ -75,6 +93,9 @@ final class SearchCoordinator {
                     return;
                 } catch (Net.Fail f) {
                     googleFail = f.getMessage();
+                } catch (Throwable t) {
+                    googleFail = "谷歌 Lens 处理失败（"
+                            + t.getClass().getSimpleName() + "）";
                 }
                 cb.onProgress("当前引擎：必应识图（谷歌不通，已自动切换）",
                         googleFail + "。已自动切换必应识图，上传中…");
@@ -82,9 +103,12 @@ final class SearchCoordinator {
                     Net.SearchResult r = Net.bingUpload(img, bCookies);
                     cb.onSuccess(r, "谷歌不通，已自动切换");
                     return;
-                } catch (Net.Fail f) {
+                } catch (Throwable t) {
+                    String msg = t instanceof Net.Fail
+                            ? t.getMessage()
+                            : "处理失败（" + t.getClass().getSimpleName() + "）";
                     cb.onFailure("当前引擎：谷歌和必应都没通",
-                            googleFail + "；" + f.getMessage() + "。可切换 Yandex / TinEye 或检查网络后重试。");
+                            googleFail + "；" + msg + "。可切换 Yandex / TinEye 或检查网络后重试。");
                 }
                 return;
             }
@@ -95,10 +119,16 @@ final class SearchCoordinator {
                 Net.SearchResult r = Net.searchByMode(mode, img,
                         gCookies, bCookies, yCookies, tCookies);
                 cb.onSuccess(r, null);
-            } catch (Net.Fail f) {
+            } catch (Throwable t) {
+                String msg = t instanceof Net.Fail
+                        ? t.getMessage()
+                        : "处理失败（" + t.getClass().getSimpleName() + "）";
                 cb.onFailure("当前引擎：" + label + " 失败",
-                        f.getMessage() + "。可点击上方切换其他引擎重试。");
+                        msg + "。可点击上方切换其他引擎重试。");
             }
-        });
+            });
+        } catch (Throwable t) {
+            cb.onFailure("当前引擎：启动失败", "搜图启动失败，重新圈选再试。");
+        }
     }
 }

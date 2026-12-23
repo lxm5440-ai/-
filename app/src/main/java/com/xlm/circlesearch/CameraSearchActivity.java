@@ -23,6 +23,12 @@ public class CameraSearchActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // 拍照期间进程被杀/横竖屏重建时恢复照片路径，不然拍完找不回图
+        if (saved != null) {
+            String path = saved.getString("photo_path");
+            if (path != null) photoFile = new File(path);
+            if (photoFile != null) return; // 已在等相机结果，不重复拉相机
+        }
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "请先开启悬浮窗权限", Toast.LENGTH_SHORT).show();
             finish();
@@ -51,13 +57,26 @@ public class CameraSearchActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (photoFile != null) {
+            out.putString("photo_path", photoFile.getAbsolutePath());
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_CAMERA && resultCode == RESULT_OK
                 && photoFile != null && photoFile.exists() && photoFile.length() > 0) {
             Intent circle = new Intent(this, CircleService.class);
             circle.putExtra("image_path", photoFile.getAbsolutePath());
-            startService(circle);
+            try {
+                startService(circle);
+            } catch (Exception e) {
+                Toast.makeText(this, "唤起圈选失败，请打开圈搜重试",
+                        Toast.LENGTH_SHORT).show();
+            }
         } else if (photoFile != null && photoFile.exists()) {
             // 取消拍照时清理空文件
             photoFile.delete();

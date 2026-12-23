@@ -117,10 +117,13 @@ final class SmartScan {
         } catch (Exception ignored) {
             // 打不开目标应用时降级复制
         }
-        ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("SmartScan", item.value));
-            Toast.makeText(c, "已复制：" + item.value, Toast.LENGTH_SHORT).show();
+        try {
+            ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("SmartScan", item.value));
+                Toast.makeText(c, "已复制：" + item.value, Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception ignored) {
         }
     }
 

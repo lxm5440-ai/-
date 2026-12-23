@@ -69,13 +69,31 @@ public class MainActivity extends Activity {
 
     private final Handler barApplyHandler = new Handler(Looper.getMainLooper());
     private final Runnable barApplyRunnable = () -> {
-        if (BarService.running) {
-            startForegroundService(new Intent(this, BarService.class));
-        }
+        if (BarService.running) safeStartBar();
     };
 
     private SharedPreferences prefs() {
         return getSharedPreferences("circle_search", MODE_PRIVATE);
+    }
+
+    /** 启动前台服务兜底：被系统拦时明说，不崩。 */
+    private boolean safeStartBar() {
+        try {
+            startForegroundService(new Intent(this, BarService.class));
+            return true;
+        } catch (Exception e) {
+            toast("长条启动被系统拦下，稍后再试");
+            return false;
+        }
+    }
+
+    /** 打开系统设置页兜底：个别 ROM 没有对应页面时不崩。 */
+    private void safeStartActivity(Intent intent, String failText) {
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            toast(failText);
+        }
     }
 
     @Override
@@ -234,8 +252,9 @@ public class MainActivity extends Activity {
                     return;
                 }
                 requestNotify();
-                startForegroundService(new Intent(this, BarService.class));
-                toast("长条已开启，长按右下角长条圈选");
+                if (safeStartBar()) {
+                    toast("长条已开启，长按右下角长条圈选");
+                }
             }
             refreshSoon();
         });
@@ -360,13 +379,15 @@ public class MainActivity extends Activity {
         // 6. 权限卡
         LinearLayout perm = card("系统权限");
         Button overlayBtn = Ui.button(this, "开启悬浮窗", false);
-        overlayBtn.setOnClickListener(v -> startActivity(new Intent(
+        overlayBtn.setOnClickListener(v -> safeStartActivity(new Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + getPackageName()))));
+                Uri.parse("package:" + getPackageName())),
+                "打不开悬浮窗设置，请去系统设置 → 应用 → 圈搜"));
         perm.addView(overlayBtn);
         Button a11yBtn = Ui.button(this, "开启无障碍截屏", false);
-        a11yBtn.setOnClickListener(v ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        a11yBtn.setOnClickListener(v -> safeStartActivity(
+                new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                "打不开无障碍设置，请去系统设置里找无障碍"));
         addBtn(perm, a11yBtn);
         TextView a11yHint = Ui.text(this,
                 "开关灰色点不了：设置 → 应用 → 圈搜 → 右上角三点 → 允许受限设置",
@@ -528,7 +549,12 @@ public class MainActivity extends Activity {
         Intent circle = new Intent(this, CircleService.class);
         circle.putExtra("delay_ms", 900L);
         if (screenshotOnly) circle.putExtra("mode", "screenshot");
-        startService(circle);
+        try {
+            startService(circle);
+        } catch (Exception e) {
+            toast("唤起圈选失败，请重试");
+            return;
+        }
         goHome();
     }
 
@@ -537,7 +563,8 @@ public class MainActivity extends Activity {
             toast("先开悬浮窗权限");
             return;
         }
-        startActivity(new Intent(this, CameraSearchActivity.class));
+        safeStartActivity(new Intent(this, CameraSearchActivity.class),
+                "打不开拍照识图，请重试");
     }
 
     private LinearLayout card(String title) {
@@ -628,7 +655,10 @@ public class MainActivity extends Activity {
         Intent home = new Intent(Intent.ACTION_MAIN);
         home.addCategory(Intent.CATEGORY_HOME);
         home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(home);
+        try {
+            startActivity(home);
+        } catch (Exception ignored) {
+        }
     }
 
     private void toast(String s) {

@@ -121,6 +121,7 @@ public class A11yService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) return;
         int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
                 || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -219,6 +220,11 @@ public class A11yService extends AccessibilityService {
             try {
                 wm.updateViewLayout(statusBarView, statusBarLp);
             } catch (Exception ignored) {
+                // 窗口已不在了（系统回收等）：清掉旧引用，
+                // 下次刷新重新 addView，不然热区永远回不来
+                statusBarView = null;
+                statusBarLp = null;
+                main.post(this::updateStatusBarOverlay);
             }
         }
     }
@@ -248,9 +254,12 @@ public class A11yService extends AccessibilityService {
                     removeStatusBarOverlay();
                     main.removeCallbacks(restoreSb);
                     main.postDelayed(restoreSb, 900);
-                    performGlobalAction(rightSide
-                            ? GLOBAL_ACTION_QUICK_SETTINGS
-                            : GLOBAL_ACTION_NOTIFICATIONS);
+                    try {
+                        performGlobalAction(rightSide
+                                ? GLOBAL_ACTION_QUICK_SETTINGS
+                                : GLOBAL_ACTION_NOTIFICATIONS);
+                    } catch (Exception ignored) {
+                    }
                 }
                 return true;
             }
@@ -326,6 +335,7 @@ public class A11yService extends AccessibilityService {
         boolean found = false;
         Rect bounds = new Rect();
         for (AccessibilityWindowInfo window : windows) {
+            if (window == null) continue;
             try {
                 if (window.getType()
                         == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
