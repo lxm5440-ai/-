@@ -158,6 +158,17 @@ public class CircleService extends Service {
     private final List<FullItem> fullItems = new ArrayList<>();
     private boolean fullShowingTranslated = true;
     private boolean fullStarted;
+    private EdgeGlowView edgeGlowView;
+    private boolean scrollFollowOn;
+    private Button fullScrollBtn;
+    private final Map<String, String> fullLineCache = new LinkedHashMap<>();
+    private final Runnable scrollRetranslateTask = this::reCaptureForFullTranslate;
+    private final A11yService.ScrollListener fullScrollListener = () -> {
+        if (destroyed || !scrollFollowOn || fullPanel == null
+                || fullPanel.getVisibility() != View.VISIBLE) return;
+        main.removeCallbacks(scrollRetranslateTask);
+        main.postDelayed(scrollRetranslateTask, 900);
+    };
     // 全屏翻译代次：返回/重圈/重进全屏递增，旧一轮的 OCR/
     // 翻译回调作废，不往新一轮 fullItems 里重复塞行
     private int fullGen;
@@ -420,7 +431,14 @@ public class CircleService extends Service {
         lp.softInputMode =
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         try {
+            edgeGlowView = new EdgeGlowView(this);
+            root.addView(edgeGlowView, match());
             wm.addView(root, lp);
+            main.post(() -> {
+                if (destroyed) return;
+                if (root != null) root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                if (edgeGlowView != null) edgeGlowView.play();
+            });
         } catch (Exception e) {
             // 截屏期间悬浮窗权限被收回等：明说，不崩
             root = null;
@@ -606,6 +624,13 @@ public class CircleService extends Service {
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(0, Ui.dp(this, 30), 1f);
         dtLp.leftMargin = Ui.dp(this, 4);
         seUtilRow.addView(desktopToggleBtn, dtLp);
+        Button aiAskBtn = Ui.chipButton(this, "AI 问", false);
+        aiAskBtn.setTextSize(11.5f);
+        aiAskBtn.setMinHeight(Ui.dp(this, 30));
+        aiAskBtn.setOnClickListener(v -> triggerAiExplain());
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(0, Ui.dp(this, 30), 1f);
+        aiLp.leftMargin = Ui.dp(this, 4);
+        seUtilRow.addView(aiAskBtn, aiLp);
         LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         uLp.topMargin = Ui.dp(this, 5);
@@ -2056,6 +2081,111 @@ public class CircleService extends Service {
                 text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+    /** 一键用 AI 解释/总结当前圈选文字（有智谱密钥走直连，无密钥打开网页 AI）。 */
+    private void triggerAiExplain() {
+        switchTab(1);
+        final String key = KeyVault.load(this);
+        final String ctx = ocrText == null ? "" : ocrText.trim();
+        if (ctx.isEmpty()) {
+            toast("先圈选一段含文字的区域，再点 AI 问");
+            return;
+        }
+        if (key == null || key.trim().isEmpty()) {
+            try {
+                String q = java.net.URLEncoder.encode("解释：" + ctx, "UTF-8");
+                Intent out = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://cn.bing.com/search?q=" + q));
+                out.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(out);
+                toast("未填智谱密钥，已打开必应搜索解释");
+            } catch (Exception e) {
+                toast("请先在主页填写智谱密钥以启用内置 AI 解释");
+            }
+            return;
+        }
+        if (translateEngine != null) translateEngine.setText("当前模式：智谱 AI 解释");
+        if (translateText != null) translateText.setText("正在请 AI 解释这段内容…");
+        final int gen = cropGen;
+        IO.execute(() -> {
+            try {
+                String ans = Net.askAi(key, ctx, null);
+                main.post(() -> {
+                    if (destroyed || gen != cropGen) return;
+                    if (translateText != null) translateText.setText(ans);
+                });
+            } catch (Net.Fail f) {
+                main.post(() -> {
+                    if (destroyed || gen != cropGen) return;
+                    if (translateText != null) {
+                        translateText.setText("AI 解释失败：" + f.getMessage());
+                    }
+                });
+            }
+        });
+    }
+
+    private void toggleScrollFollow() {
+        scrollFollowOn = !scrollFollowOn;
+        if (fullScrollBtn != null) {
+            fullScrollBtn.setText(scrollFollowOn ? "刷新重译 ✓" : "跟随滚动");
+            fullScrollBtn.setBackground(scrollFollowOn
+                    ? Ui.round(Ui.primary(this), 999, this)
+                    : Ui.roundStroke(Color.argb(170, 24, 34, 52),
+                            Color.argb(120, 138, 180, 248), 1f, 999, this));
+        }
+        if (scrollFollowOn) {
+            A11yService.setScrollListener(fullScrollListener);
+            toast("已开启跟随滚动：再次点击可立即刷新重译");
+            // 若用户已在开启态再点一次，手动立即刷新截屏
+        } else {
+            A11yService.clearScrollListener(fullScrollListener);
+            main.removeCallbacks(scrollRetranslateTask);
+            toast("已关闭跟随滚动");
+        }
+    }
+
+    private void reCaptureForFullTranslate() {
+        if (destroyed || Build.VERSION.SDK_INT < 30 || A11yService.instance == null) return;
+        A11yService svc = A11yService.instance;
+        if (fullPanel != null) fullPanel.setVisibility(View.INVISIBLE);
+        main.postDelayed(() -> {
+            if (destroyed) return;
+            try {
+                svc.takeScreenshot(android.view.Display.DEFAULT_DISPLAY, getMainExecutor(),
+                        new AccessibilityService.TakeScreenshotCallback() {
+                            @Override
+                            public void onSuccess(AccessibilityService.ScreenshotResult res) {
+                                Bitmap b = null;
+                                try {
+                                    android.hardware.HardwareBuffer hb = res.getHardwareBuffer();
+                                    b = Bitmap.wrapHardwareBuffer(hb, res.getColorSpace());
+                                    if (b != null) b = b.copy(Bitmap.Config.ARGB_8888, false);
+                                    hb.close();
+                                } catch (Exception ignored) {}
+                                final Bitmap next = b;
+                                main.post(() -> {
+                                    if (fullPanel != null) fullPanel.setVisibility(View.VISIBLE);
+                                    if (destroyed || next == null) return;
+                                    if (shot != null && !shot.isRecycled()) shot.recycle();
+                                    shot = next;
+                                    fullStarted = false;
+                                    startFullTranslate();
+                                });
+                            }
+
+                            @Override
+                            public void onFailure(int code) {
+                                main.post(() -> {
+                                    if (fullPanel != null) fullPanel.setVisibility(View.VISIBLE);
+                                });
+                            }
+                        });
+            } catch (Exception e) {
+                if (fullPanel != null) fullPanel.setVisibility(View.VISIBLE);
+            }
+        }, 120);
+    }
+
     private void buildFullPanel() {
         // 全屏只留两样：原位译文 + 一个流光玻璃取消按钮。
         // 顶部状态卡、底部看原文/复制/重试/重圈/引擎/关闭栏全部去掉，
@@ -2100,7 +2230,21 @@ public class CircleService extends Service {
                 Ui.dp(this, 104), Ui.dp(this, 50));
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         lp.setMargins(0, 0, 0, Ui.dp(this, 26));
+        lp.setMargins(Ui.dp(this, 64), 0, 0, Ui.dp(this, 26));
         fullPanel.addView(cancel, lp);
+
+        fullScrollBtn = Ui.chipButton(this, "跟随滚动", false);
+        fullScrollBtn.setTextSize(12);
+        fullScrollBtn.setMinHeight(Ui.dp(this, 46));
+        fullScrollBtn.setBackground(Ui.roundStroke(
+                Color.argb(170, 24, 34, 52), Color.argb(120, 138, 180, 248), 1f, 999, this));
+        fullScrollBtn.setTextColor(Color.WHITE);
+        fullScrollBtn.setOnClickListener(v -> toggleScrollFollow());
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 108), Ui.dp(this, 46));
+        slp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        slp.setMargins(0, 0, Ui.dp(this, 64), Ui.dp(this, 28));
+        fullPanel.addView(fullScrollBtn, slp);
         root.addView(fullPanel, match());
     }
 
@@ -2531,6 +2675,10 @@ public class CircleService extends Service {
         }
         shot = null;
         crop = null;
+        scrollFollowOn = false;
+        main.removeCallbacks(scrollRetranslateTask);
+        A11yService.clearScrollListener(fullScrollListener);
+        fullLineCache.clear();
         super.onDestroy();
     }
 
@@ -2661,14 +2809,33 @@ public class CircleService extends Service {
         }
 
         void startAdjust(RectF r) {
-            adjust.set(r);
-            adjust.sort();
+            RectF target = new RectF(r);
+            target.sort();
+            adjust.set(target);
             clampAdjust();
+            final RectF endRect = new RectF(adjust);
+            float pad = Ui.dp(getContext(), 10);
+            final RectF startRect = new RectF(
+                    endRect.left - pad, endRect.top - pad,
+                    endRect.right + pad, endRect.bottom + pad);
             path.reset();
             drawing = false;
             adjusting = true;
             dragMode = 0;
-            invalidate();
+            ValueAnimator snap = ValueAnimator.ofFloat(0f, 1f);
+            snap.setDuration(190);
+            snap.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            snap.addUpdateListener(a -> {
+                float t = (Float) a.getAnimatedValue();
+                adjust.set(
+                        startRect.left + (endRect.left - startRect.left) * t,
+                        startRect.top + (endRect.top - startRect.top) * t,
+                        startRect.right + (endRect.right - startRect.right) * t,
+                        startRect.bottom + (endRect.bottom - startRect.bottom) * t);
+                clampAdjust();
+                invalidate();
+            });
+            snap.start();
         }
 
         RectF adjustRect() {
