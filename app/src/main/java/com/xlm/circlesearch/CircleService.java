@@ -351,15 +351,18 @@ public class CircleService extends Service {
         drawView = new DrawView(this);
         root.addView(drawView, match());
 
+        // 屏幕边缘流光：只画不接触摸，手势照常落到圈选层
+        root.addView(new EdgeGlowView(this), match());
+
         LinearLayout top = new LinearLayout(this);
         topBar = top;
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
-        top.setBackground(Ui.round(Color.argb(235, 255, 255, 255), Ui.CARD_R, this));
+        top.setBackground(Ui.round(Color.argb(240, 255, 255, 255), 32, this));
         top.setClickable(true);
         topHint = Ui.text(this, screenshotMode
-                ? "对角拖选要截的，松手调方框" : "圈住内容", 15, Ui.INK, true);
+                ? "对角拖选要截的，松手调方框" : "圈选或涂抹", 15, Ui.INK, true);
         topHint.setMaxLines(1);
         topHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
         top.addView(topHint, new LinearLayout.LayoutParams(0,
@@ -371,7 +374,8 @@ public class CircleService extends Service {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         shotLp.rightMargin = Ui.dp(this, 8);
         top.addView(topShotBtn, shotLp);
-        Button fullBtn = Ui.button(this, "全屏翻译", !screenshotMode);
+        Button fullBtn = Ui.button(this, "翻译", !screenshotMode);
+        fullBtn.setContentDescription("全屏翻译");
         fullBtn.setOnClickListener(v -> startFullTranslate());
         LinearLayout.LayoutParams fullLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -382,7 +386,8 @@ public class CircleService extends Service {
             b.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
             b.setMaxLines(1);
         }
-        Button cancel = Ui.button(this, "取消", false);
+        Button cancel = Ui.button(this, "✕", false);
+        cancel.setContentDescription("取消");
         cancel.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
         cancel.setMaxLines(1);
         cancel.setOnClickListener(v -> close());
@@ -390,8 +395,9 @@ public class CircleService extends Service {
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT);
-        topLp.gravity = Gravity.TOP;
-        topLp.setMargins(Ui.dp(this, 12), Ui.dp(this, 36), Ui.dp(this, 12), 0);
+        // 底部胶囊栏
+        topLp.gravity = Gravity.BOTTOM;
+        topLp.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 48));
         root.addView(top, topLp);
 
         buildCard();
@@ -446,6 +452,7 @@ public class CircleService extends Service {
         card.addView(cardGrabber, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 26)));
 
+        // 一排：搜索｜翻译｜重圈｜⋯｜✕；不常用的收进「⋯」下面那排
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -455,31 +462,14 @@ public class CircleService extends Service {
         tabSearch.setOnClickListener(v -> switchTab(0));
         tabTranslate.setOnClickListener(v -> switchTab(1));
         tabShot.setOnClickListener(v -> { if (lastRect != null) enterAdjust(new RectF(lastRect)); });
-        head.addView(tabSearch, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.leftMargin = Ui.dp(this, 6);
-        head.addView(tabTranslate, tlp);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        slp.leftMargin = Ui.dp(this, 6);
-        head.addView(tabShot, slp);
-        for (Button b : new Button[]{tabSearch, tabTranslate, tabShot}) {
-            b.setPadding(Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10));
-            b.setMaxLines(1);
-        }
-        // 页签单独一行，换边/重圈/关闭放下一行，免得页签被挤到看不见字
-        card.addView(head);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        actionsLp.topMargin = Ui.dp(this, 6);
+        Button again = Ui.button(this, "重圈", false);
+        again.setOnClickListener(v -> recircle());
+        Button more = Ui.button(this, "⋯", false);
+        more.setContentDescription("更多");
+        Button closeBtn = Ui.button(this, "✕", false);
+        closeBtn.setContentDescription("关闭");
+        closeBtn.setOnClickListener(v -> close());
         Button flip = Ui.button(this, "换边", false);
-        flip.setPadding(Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10));
-        flip.setMaxLines(1);
         flip.setOnClickListener(v -> {
             // 卡片自由上下：点换边去另一侧，不挡截取片段自己说了算
             // 全屏时 gravity 恒为 TOP，要按进全屏前的原边算换边
@@ -490,48 +480,40 @@ public class CircleService extends Service {
             if (cardFullscreen) cardTopBeforeFull = cardAtTopOverride;
             positionCard(tab);
         });
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        flp.leftMargin = 0;
-        actions.addView(flip, flp);
-        Button again = Ui.button(this, "重圈", false);
-        again.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
-        again.setMaxLines(1);
-        again.setOnClickListener(v -> recircle());
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        alp.leftMargin = Ui.dp(this, 6);
-        actions.addView(again, alp);
-        Button closeBtn = Ui.button(this, "关闭", false);
-        closeBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
-        closeBtn.setMaxLines(1);
-        closeBtn.setOnClickListener(v -> close());
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        clp.leftMargin = Ui.dp(this, 6);
-        actions.addView(closeBtn, clp);
-        card.addView(actions, actionsLp);
-        LinearLayout fullRow = new LinearLayout(this);
-        fullRow.setOrientation(LinearLayout.HORIZONTAL);
         Button cardFull = Ui.button(this, "全屏翻译", false);
-        cardFull.setMinHeight(Ui.dp(this, 40));
-        cardFull.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
         cardFull.setOnClickListener(v -> startFullTranslate());
-        fullRow.addView(cardFull, new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 40), 1f));
         cardExpandBtn = Ui.button(this, "展开", false);
-        cardExpandBtn.setMinHeight(Ui.dp(this, 40));
-        cardExpandBtn.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
-                Ui.dp(this, 8), Ui.dp(this, 6));
         cardExpandBtn.setOnClickListener(v -> toggleCardFullscreen());
-        LinearLayout.LayoutParams ceLp = new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 40), 1f);
-        ceLp.leftMargin = Ui.dp(this, 8);
-        fullRow.addView(cardExpandBtn, ceLp);
-        LinearLayout.LayoutParams cfLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 40));
-        cfLp.topMargin = Ui.dp(this, 8);
-        card.addView(fullRow, cfLp);
+
+        LinearLayout moreRow = new LinearLayout(this);
+        moreRow.setOrientation(LinearLayout.HORIZONTAL);
+        moreRow.setVisibility(View.GONE);
+        more.setOnClickListener(v -> moreRow.setVisibility(
+                moreRow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+
+        Button[] mainBtns = {tabSearch, tabTranslate, again, more, closeBtn};
+        Button[] moreBtns = {flip, tabShot, cardFull, cardExpandBtn};
+        for (Button[] group : new Button[][]{mainBtns, moreBtns}) {
+            for (int i = 0; i < group.length; i++) {
+                Button btn = group[i];
+                btn.setTextSize(13);
+                btn.setMinHeight(Ui.dp(this, 40));
+                btn.setMinimumHeight(Ui.dp(this, 40));
+                btn.setMinimumWidth(0);
+                btn.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+                boolean icon = btn == more || btn == closeBtn;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        icon ? Ui.dp(this, 44) : 0, Ui.dp(this, 40), icon ? 0f : 1f);
+                if (i > 0) lp.leftMargin = Ui.dp(this, 6);
+                (group == mainBtns ? head : moreRow).addView(btn, lp);
+            }
+        }
+        card.addView(head);
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        moreLp.topMargin = Ui.dp(this, 6);
+        card.addView(moreRow, moreLp);
         // 当前引擎明示条：只在搜索页显示，谷歌/必应一眼看清，不装
         searchEngine = Ui.text(this, "当前引擎：检测中…", 12.5f, Ui.primary(this), true);
         searchEngine.setBackground(Ui.roundStroke(Ui.chipBg(this), Ui.border(this), 0.6f, Ui.BTN_R, this));
@@ -880,7 +862,7 @@ public class CircleService extends Service {
         setCircleChromeVisible(true);
         showTop(true);
         if (topHint != null) topHint.setText(screenshotMode
-                ? "对角拖选要截的，松手调方框" : "圈住内容");
+                ? "对角拖选要截的，松手调方框" : "圈选或涂抹");
         if (drawView != null) drawView.clear();
         crop = null;
         lastRect = null;
@@ -2554,6 +2536,68 @@ public class CircleService extends Service {
 
     /** 手指圈选层：画轨迹/对角拖选松手出可调节方框，
      *  拖四角对角缩放、拖四边单边、拖框内移动（v2.0）。 */
+    /** 沿屏幕边缘缓慢流动的彩色光带；结果卡或全屏译文出现时不画。 */
+    private class EdgeGlowView extends View {
+        private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Matrix spin = new android.graphics.Matrix();
+        private final ValueAnimator flow = ValueAnimator.ofFloat(0f, 360f);
+        private android.graphics.SweepGradient sweep;
+        private float angle;
+
+        EdgeGlowView(Context c) {
+            super(c);
+            glow.setStyle(Paint.Style.STROKE);
+            flow.setDuration(4000);
+            flow.setRepeatCount(ValueAnimator.INFINITE);
+            flow.setInterpolator(new android.view.animation.LinearInterpolator());
+            flow.addUpdateListener(a -> {
+                angle = (Float) a.getAnimatedValue();
+                invalidate();
+            });
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            flow.start();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            flow.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            int[] src = Ui.GLOW_COLORS;
+            int[] loop = java.util.Arrays.copyOf(src, src.length + 1);
+            loop[src.length] = src[0]; // 首尾同色，转起来没有接缝
+            sweep = new android.graphics.SweepGradient(w / 2f, h / 2f, loop, null);
+            glow.setShader(sweep);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (sweep == null
+                    || (card != null && card.getVisibility() == View.VISIBLE)
+                    || (fullPanel != null && fullPanel.getVisibility() == View.VISIBLE)) {
+                return;
+            }
+            spin.setRotate(angle, getWidth() / 2f, getHeight() / 2f);
+            sweep.setLocalMatrix(spin);
+            // 由宽到窄叠几层，边缘亮、向内渐淡
+            int[] width = {28, 18, 10, 4};
+            int[] alpha = {28, 48, 90, 220};
+            float r = Ui.dp(getContext(), 28);
+            for (int i = 0; i < width.length; i++) {
+                glow.setStrokeWidth(Ui.dp(getContext(), width[i]));
+                glow.setAlpha(alpha[i]);
+                canvas.drawRoundRect(0, 0, getWidth(), getHeight(), r, r, glow);
+            }
+        }
+    }
+
     private class DrawView extends View {
         private final Path path = new Path();
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
