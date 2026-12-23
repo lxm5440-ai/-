@@ -954,6 +954,19 @@ final class Net {
     }
 
     /** 智谱 glm-4-flash 把 OCR 文字译成简体中文。 */
+    /** AI 解释 / 追问（复用智谱 chat 接口）：针对当前圈选 OCR 文字直接答疑或总结。 */
+    static String askAi(String apiKey, String ocrContext, String question) throws Fail {
+        String q = (question == null || question.trim().isEmpty())
+                ? "请用简洁中文解释这段内容的核心意思，如有专业术语或外语顺便说明。"
+                : question.trim();
+        String user = (ocrContext == null || ocrContext.trim().isEmpty())
+                ? q
+                : "以下是屏幕圈选出的文字：\n"""\n" + ocrContext.trim() + "\n"""\n\n问题：" + q;
+        return chat(apiKey,
+                "你是手机圈搜助手，回答简洁、准确、直接，优先用中文要点说明。",
+                user, 800);
+    }
+
     static String translate(String apiKey, String original) throws Fail {
         return chat(apiKey,
                 "你是翻译。把用户给的文字译成简体中文，"
