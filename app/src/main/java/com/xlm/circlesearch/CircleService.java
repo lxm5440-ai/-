@@ -195,7 +195,7 @@ public class CircleService extends Service {
                         return;
                     }
                     shot = b;
-                    showOverlay();
+                    showLayer();
                 });
             });
             return START_NOT_STICKY;
