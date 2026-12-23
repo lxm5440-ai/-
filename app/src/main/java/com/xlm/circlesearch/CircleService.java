@@ -2684,68 +2684,6 @@ public class CircleService extends Service {
 
     /** 手指圈选层：画轨迹/对角拖选松手出可调节方框，
      *  拖四角对角缩放、拖四边单边、拖框内移动（v2.0）。 */
-    /** 沿屏幕边缘缓慢流动的彩色光带；结果卡或全屏译文出现时不画。 */
-    private class EdgeGlowView extends View {
-        private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.Matrix spin = new android.graphics.Matrix();
-        private final ValueAnimator flow = ValueAnimator.ofFloat(0f, 360f);
-        private android.graphics.SweepGradient sweep;
-        private float angle;
-
-        EdgeGlowView(Context c) {
-            super(c);
-            glow.setStyle(Paint.Style.STROKE);
-            flow.setDuration(4000);
-            flow.setRepeatCount(ValueAnimator.INFINITE);
-            flow.setInterpolator(new android.view.animation.LinearInterpolator());
-            flow.addUpdateListener(a -> {
-                angle = (Float) a.getAnimatedValue();
-                invalidate();
-            });
-        }
-
-        @Override
-        protected void onAttachedToWindow() {
-            super.onAttachedToWindow();
-            flow.start();
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            flow.cancel();
-            super.onDetachedFromWindow();
-        }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-            int[] src = Ui.GLOW_COLORS;
-            int[] loop = java.util.Arrays.copyOf(src, src.length + 1);
-            loop[src.length] = src[0]; // 首尾同色，转起来没有接缝
-            sweep = new android.graphics.SweepGradient(w / 2f, h / 2f, loop, null);
-            glow.setShader(sweep);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (sweep == null
-                    || (card != null && card.getVisibility() == View.VISIBLE)
-                    || (fullPanel != null && fullPanel.getVisibility() == View.VISIBLE)) {
-                return;
-            }
-            spin.setRotate(angle, getWidth() / 2f, getHeight() / 2f);
-            sweep.setLocalMatrix(spin);
-            // 由宽到窄叠几层，边缘亮、向内渐淡
-            int[] width = {28, 18, 10, 4};
-            int[] alpha = {28, 48, 90, 220};
-            float r = Ui.dp(getContext(), 28);
-            for (int i = 0; i < width.length; i++) {
-                glow.setStrokeWidth(Ui.dp(getContext(), width[i]));
-                glow.setAlpha(alpha[i]);
-                canvas.drawRoundRect(0, 0, getWidth(), getHeight(), r, r, glow);
-            }
-        }
-    }
-
     private class DrawView extends View {
         private final Path path = new Path();
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
