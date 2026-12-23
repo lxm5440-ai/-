@@ -48,6 +48,12 @@ public class MainActivity extends Activity {
     private static final String[] SEARCH_LABELS = {
             "自动", "Lens", "必应", "Yandex", "TinEye"};
 
+    private Button[] sbZoneBtns;
+    private static final String[] SB_ZONES = {
+            A11yService.ZONE_FULL, A11yService.ZONE_RIGHT, A11yService.ZONE_LEFT};
+    private static final String[] SB_ZONE_LABELS = {
+            "整条状态栏", "右侧电量信号区", "左侧时间区"};
+
     private Button[] themeBtns;
     private static final String[] THEME_MODES = {
             Ui.THEME_AUTO, Ui.THEME_LIGHT, Ui.THEME_DARK};
@@ -237,6 +243,80 @@ public class MainActivity extends Activity {
         addSlider(barCard, "距右", "bar_right_dp", 4, 20, 0, " dp", true);
         addSlider(barCard, "长度", "bar_width_pct", 26, 29, 16, "% 屏宽", true);
         addSlider(barCard, "距底", "bar_bottom_dp", 2, 20, 0, " dp", true);
+
+        // 状态栏双击触发（需无障碍截屏已开启，下滑自动拉通知栏/快捷设置）
+        LinearLayout sbRow = new LinearLayout(this);
+        sbRow.setOrientation(LinearLayout.HORIZONTAL);
+        sbRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout sbTexts = new LinearLayout(this);
+        sbTexts.setOrientation(LinearLayout.VERTICAL);
+        sbTexts.addView(Ui.text(this, "双击顶部状态栏触发", 14, Ui.ink(this), true));
+        sbTexts.addView(Ui.text(this, "依赖无障碍服务；从热区下滑仍可拉通知栏/快捷设置",
+                12, Ui.muted(this), false));
+        sbRow.addView(sbTexts, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sbSw = new Switch(this);
+        sbSw.setChecked(prefs().getBoolean(A11yService.PREF_SB_ENABLE, true));
+        sbSw.setOnCheckedChangeListener((v, checked) -> {
+            prefs().edit().putBoolean(A11yService.PREF_SB_ENABLE, checked).apply();
+            A11yService.refreshStatusBarOverlay();
+            if (checked && A11yService.instance == null) {
+                toast("请先开启「无障碍截屏」服务");
+            }
+        });
+        sbRow.addView(sbSw);
+        LinearLayout.LayoutParams sbrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbrLp.topMargin = Ui.dp(this, 14);
+        barCard.addView(sbRow, sbrLp);
+
+        LinearLayout sbZoneRow = new LinearLayout(this);
+        sbZoneRow.setOrientation(LinearLayout.HORIZONTAL);
+        sbZoneBtns = new Button[SB_ZONES.length];
+        for (int i = 0; i < SB_ZONES.length; i++) {
+            final String z = SB_ZONES[i];
+            Button b = Ui.chipButton(this, SB_ZONE_LABELS[i], false);
+            b.setTextSize(12);
+            b.setPadding(Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6));
+            b.setOnClickListener(v -> {
+                prefs().edit().putString(A11yService.PREF_SB_ZONE, z).apply();
+                A11yService.refreshStatusBarOverlay();
+                refresh();
+            });
+            sbZoneBtns[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(this, 6);
+            sbZoneRow.addView(b, lp);
+        }
+        LinearLayout.LayoutParams sbzLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbzLp.topMargin = Ui.dp(this, 8);
+        barCard.addView(sbZoneRow, sbzLp);
+
+        LinearLayout sbpRow = new LinearLayout(this);
+        sbpRow.setOrientation(LinearLayout.HORIZONTAL);
+        sbpRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout sbpTexts = new LinearLayout(this);
+        sbpTexts.setOrientation(LinearLayout.VERTICAL);
+        sbpTexts.addView(Ui.text(this, "高亮显示状态栏热区", 13.5f, Ui.ink(this), false));
+        sbpTexts.addView(Ui.text(this, "调试定位用，用完可关闭恢复全透明", 11.5f, Ui.muted(this), false));
+        sbpRow.addView(sbpTexts, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sbpSw = new Switch(this);
+        sbpSw.setChecked(prefs().getBoolean(A11yService.PREF_SB_PREVIEW, false));
+        sbpSw.setOnCheckedChangeListener((v, checked) -> {
+            prefs().edit().putBoolean(A11yService.PREF_SB_PREVIEW, checked).apply();
+            A11yService.refreshStatusBarOverlay();
+        });
+        sbpRow.addView(sbpSw);
+        LinearLayout.LayoutParams sbprLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbprLp.topMargin = Ui.dp(this, 8);
+        barCard.addView(sbpRow, sbprLp);
 
         Button assistBtn = Ui.button(this, "设为系统默认数字助手", false);
         assistBtn.setOnClickListener(v -> {
@@ -587,6 +667,17 @@ public class MainActivity extends Activity {
                     ? Ui.round(Ui.primary(this), Ui.PILL_R, this)
                     : Ui.roundStroke(Ui.chipBg(this), Ui.border(this), 0.6f, Ui.PILL_R, this));
             searchBtns[i].setTextColor(on ? Ui.onPrimary(this) : Ui.ink(this));
+        }
+
+        if (sbZoneBtns != null) {
+            String curZone = prefs().getString(A11yService.PREF_SB_ZONE, A11yService.ZONE_FULL);
+            for (int i = 0; i < sbZoneBtns.length; i++) {
+                boolean on = SB_ZONES[i].equals(curZone);
+                sbZoneBtns[i].setBackground(on
+                        ? Ui.round(Ui.primary(this), Ui.PILL_R, this)
+                        : Ui.roundStroke(Ui.chipBg(this), Ui.border(this), 0.6f, Ui.PILL_R, this));
+                sbZoneBtns[i].setTextColor(on ? Ui.onPrimary(this) : Ui.ink(this));
+            }
         }
 
         String curTheme = Ui.themeMode(this);
