@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">只用来截屏圈选和看键盘在不在：长按底部长条时截一张当前屏幕，圈完即弃；键盘弹出时藏起长条、收起恢复。不读屏幕内容、不记录操作。</string>
+</resources>
