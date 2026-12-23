@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只截屏 + 看键盘窗口在不在。不声明 canRetrieveWindowContent
+     （读取窗口内容），不读屏幕文字。
+     typeWindowsChanged + flagRetrieveInteractiveWindows 是
+     “列出窗口清单、看输入法窗口在不在”的最小开关（v1.3 加，
+     为键盘弹出时藏长条）。 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows"
+    android:notificationTimeout="100"
+    android:canTakeScreenshot="true"
+    android:description="@string/a11y_desc" />
