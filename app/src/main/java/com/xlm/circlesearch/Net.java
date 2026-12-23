@@ -961,7 +961,7 @@ final class Net {
                 : question.trim();
         String user = (ocrContext == null || ocrContext.trim().isEmpty())
                 ? q
-                : "以下是屏幕圈选出的文字：\n"""\n" + ocrContext.trim() + "\n"""\n\n问题：" + q;
+                : "以下是屏幕圈选出的文字：\n\"\"\"\n" + ocrContext.trim() + "\n\"\"\"\n\n问题：" + q;
         return chat(apiKey,
                 "你是手机圈搜助手，回答简洁、准确、直接，优先用中文要点说明。",
                 user, 800);
