@@ -37,6 +37,7 @@ public class A11yService extends AccessibilityService {
     static final String PREF_SB_ENABLE = "statusbar_double_tap";
     static final String PREF_SB_ZONE = "statusbar_zone"; // full / right / left
     static final String PREF_SB_PREVIEW = "statusbar_debug_tint";
+    static final String PREF_SB_WIDTH_PCT = "statusbar_zone_width_pct";
 
     static final String ZONE_FULL = "full";
     static final String ZONE_RIGHT = "right";
@@ -172,13 +173,14 @@ public class A11yService extends AccessibilityService {
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int barH = statusBarHeightPx();
 
+        int widthPct = Math.max(15, Math.min(45, prefs().getInt(PREF_SB_WIDTH_PCT, 28)));
         int width;
         int gravity = Gravity.TOP | Gravity.LEFT;
         if (ZONE_RIGHT.equals(zone)) {
-            width = Math.round(screenW * 0.45f);
+            width = Math.round(screenW * (widthPct / 100f));
             gravity = Gravity.TOP | Gravity.RIGHT;
         } else if (ZONE_LEFT.equals(zone)) {
-            width = Math.round(screenW * 0.45f);
+            width = Math.round(screenW * (widthPct / 100f));
             gravity = Gravity.TOP | Gravity.LEFT;
         } else {
             width = WindowManager.LayoutParams.MATCH_PARENT;

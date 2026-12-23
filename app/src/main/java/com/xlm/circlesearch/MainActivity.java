@@ -296,6 +296,30 @@ public class MainActivity extends Activity {
         sbzLp.topMargin = Ui.dp(this, 8);
         barCard.addView(sbZoneRow, sbzLp);
 
+        int curSbW = Math.max(15, Math.min(45, prefs().getInt(A11yService.PREF_SB_WIDTH_PCT, 28)));
+        final TextView sbWLab = Ui.text(this, "左右热区长度：" + curSbW + "% 屏宽（调窄避开中间胶囊）",
+                13f, Ui.ink(this), false);
+        sbWLab.setPadding(0, Ui.dp(this, 10), 0, 0);
+        barCard.addView(sbWLab);
+        SeekBar sbWSeek = new SeekBar(this);
+        sbWSeek.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
+                Ui.dp(this, 14), Ui.dp(this, 4));
+        sbWSeek.setMax(30); // 15% ~ 45%
+        sbWSeek.setProgress(curSbW - 15);
+        sbWSeek.setProgressTintList(ColorStateList.valueOf(Ui.primary(this)));
+        sbWSeek.setThumbTintList(ColorStateList.valueOf(Ui.primary(this)));
+        sbWSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int v, boolean user) {
+                int pct = v + 15;
+                sbWLab.setText("左右热区长度：" + pct + "% 屏宽（调窄避开中间胶囊）");
+                prefs().edit().putInt(A11yService.PREF_SB_WIDTH_PCT, pct).apply();
+                A11yService.refreshStatusBarOverlay();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        barCard.addView(sbWSeek);
+
         LinearLayout sbpRow = new LinearLayout(this);
         sbpRow.setOrientation(LinearLayout.HORIZONTAL);
         sbpRow.setGravity(Gravity.CENTER_VERTICAL);
