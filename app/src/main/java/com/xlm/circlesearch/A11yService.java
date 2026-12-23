@@ -47,7 +47,21 @@ public class A11yService extends AccessibilityService {
         void onImeVisible(boolean visible);
     }
 
+    /** 滚动事件回调（仅监听是否发生滚动，不读屏幕文字），供跟随滚动翻译使用。 */
+    interface ScrollListener {
+        void onScrolled();
+    }
+
     private static volatile ImeListener imeListener;
+    private static volatile ScrollListener scrollListener;
+
+    static void setScrollListener(ScrollListener listener) {
+        scrollListener = listener;
+    }
+
+    static void clearScrollListener(ScrollListener listener) {
+        if (scrollListener == listener) scrollListener = null;
+    }
     private boolean lastImeVisible;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -92,7 +106,8 @@ public class A11yService extends AccessibilityService {
             AccessibilityServiceInfo info = getServiceInfo();
             if (info != null) {
                 info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                        | AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+                        | AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                        | AccessibilityEvent.TYPE_VIEW_SCROLLED;
                 info.flags |= AccessibilityServiceInfo
                         .FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
                 setServiceInfo(info);
@@ -109,6 +124,9 @@ public class A11yService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
                 || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             checkIme(false);
+        } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            ScrollListener sl = scrollListener;
+            if (sl != null) sl.onScrolled();
         }
     }
 
