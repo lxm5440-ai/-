@@ -2,26 +2,45 @@ package com.xlm.circlesearch;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
 
 import java.util.List;
 
 /**
- * 两件事，都不读屏幕内容：
- * 1. 截屏（canTakeScreenshot），长按长条时截一张。
+ * 三件事，都不读屏幕内容：
+ * 1. 截屏（canTakeScreenshot），触发圈选时截一张。
  * 2. 看键盘（输入法）窗口在不在，通知长条藏/显（v1.3）。
- *    只看窗口的类型和位置（是不是输入法窗口、多大、在不在屏上），
- *    不取节点、不读文字；配置里没有 canRetrieveWindowContent
- *    （读取窗口内容），系统也不会给内容。
- * 为第 2 件，accessibility_service.xml 里加了
- * typeWindowsChanged（窗口增减事件）和
- * flagRetrieveInteractiveWindows（允许列出窗口清单）——
- * 这是列窗口清单的最小开关，不等于能读屏幕内容。
+ * 3. 状态栏双击热区（TYPE_ACCESSIBILITY_OVERLAY）：覆盖在顶部电量/信号/Wi-Fi
+ *    那一栏，双击直接唤起圈选；向下滑动自动拉起系统通知栏/快捷设置。
  */
 public class A11yService extends AccessibilityService {
     static volatile A11yService instance;
+
+    static final String PREF_SB_ENABLE = "statusbar_double_tap";
+    static final String PREF_SB_ZONE = "statusbar_zone"; // full / right / left
+    static final String PREF_SB_PREVIEW = "statusbar_debug_tint";
+
+    static final String ZONE_FULL = "full";
+    static final String ZONE_RIGHT = "right";
+    static final String ZONE_LEFT = "left";
 
     /** 键盘显隐回调，长条服务注册。 */
     interface ImeListener {
@@ -31,11 +50,24 @@ public class A11yService extends AccessibilityService {
     private static volatile ImeListener imeListener;
     private boolean lastImeVisible;
 
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private View statusBarView;
+    private WindowManager.LayoutParams statusBarLp;
+    private long lastTapAt;
+    private float downX, downY;
+    private boolean downMoved;
+    private boolean shadeTriggered;
+    private boolean temporarilyHidden;
+    private final Runnable restoreSb = () -> {
+        temporarilyHidden = false;
+        updateStatusBarOverlay();
+    };
+
     static void setImeListener(ImeListener listener) {
         imeListener = listener;
         A11yService svc = instance;
         if (svc != null && listener != null) {
-            // 注册时立刻报一次当前状态，免得错过已弹出的键盘
             svc.checkIme(true);
         }
     }
@@ -44,12 +76,18 @@ public class A11yService extends AccessibilityService {
         if (imeListener == listener) imeListener = null;
     }
 
+    /** 主页开关/切换区域后立即刷新状态栏热区。 */
+    static void refreshStatusBarOverlay() {
+        A11yService svc = instance;
+        if (svc != null) {
+            svc.main.post(svc::updateStatusBarOverlay);
+        }
+    }
+
     @Override
     protected void onServiceConnected() {
         instance = this;
-        // 双保险：XML 已声明窗口事件和列窗口清单，这里再补一次，
-        // 免得旧版配置缓存导致键盘检测不生效。只加这两项，
-        // 不动截屏能力，不开读内容。
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         try {
             AccessibilityServiceInfo info = getServiceInfo();
             if (info != null) {
@@ -62,6 +100,7 @@ public class A11yService extends AccessibilityService {
         } catch (Exception ignored) {
         }
         checkIme(true);
+        main.post(this::updateStatusBarOverlay);
     }
 
     @Override
@@ -73,7 +112,174 @@ public class A11yService extends AccessibilityService {
         }
     }
 
-    /** 现在键盘窗口在不在屏上（长条启动时查一次用）。 */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        main.post(this::updateStatusBarOverlay);
+    }
+
+    // ---------- 状态栏双击热区 ----------
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("circle_search", Context.MODE_PRIVATE);
+    }
+
+    private int statusBarHeightPx() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        int h = resId > 0 ? getResources().getDimensionPixelSize(resId) : 0;
+        int minH = Ui.dp(this, 26);
+        int maxH = Ui.dp(this, 56);
+        if (h < minH) h = Ui.dp(this, 32);
+        if (h > maxH) h = maxH;
+        return h;
+    }
+
+    private void removeStatusBarOverlay() {
+        if (statusBarView != null && wm != null) {
+            try { wm.removeView(statusBarView); } catch (Exception ignored) {}
+        }
+        statusBarView = null;
+        statusBarLp = null;
+    }
+
+    private void updateStatusBarOverlay() {
+        if (wm == null) return;
+        boolean enabled = prefs().getBoolean(PREF_SB_ENABLE, true);
+        if (!enabled || temporarilyHidden) {
+            removeStatusBarOverlay();
+            return;
+        }
+        String zone = prefs().getString(PREF_SB_ZONE, ZONE_FULL);
+        boolean preview = prefs().getBoolean(PREF_SB_PREVIEW, false);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int barH = statusBarHeightPx();
+
+        int width;
+        int gravity = Gravity.TOP | Gravity.LEFT;
+        if (ZONE_RIGHT.equals(zone)) {
+            width = Math.round(screenW * 0.45f);
+            gravity = Gravity.TOP | Gravity.RIGHT;
+        } else if (ZONE_LEFT.equals(zone)) {
+            width = Math.round(screenW * 0.45f);
+            gravity = Gravity.TOP | Gravity.LEFT;
+        } else {
+            width = WindowManager.LayoutParams.MATCH_PARENT;
+        }
+
+        if (statusBarView == null) {
+            statusBarView = new View(this);
+            statusBarView.setOnTouchListener(this::onStatusBarTouch);
+            statusBarLp = new WindowManager.LayoutParams(
+                    width, barH,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            if (Build.VERSION.SDK_INT >= 28) {
+                statusBarLp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+            statusBarLp.gravity = gravity;
+            statusBarLp.x = 0;
+            statusBarLp.y = 0;
+            statusBarView.setBackgroundColor(preview ? Color.argb(95, 66, 133, 244) : Color.TRANSPARENT);
+            try {
+                wm.addView(statusBarView, statusBarLp);
+            } catch (Exception ignored) {
+                statusBarView = null;
+                statusBarLp = null;
+            }
+        } else {
+            statusBarLp.width = width;
+            statusBarLp.height = barH;
+            statusBarLp.gravity = gravity;
+            statusBarView.setBackgroundColor(preview ? Color.argb(95, 66, 133, 244) : Color.TRANSPARENT);
+            try {
+                wm.updateViewLayout(statusBarView, statusBarLp);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private boolean onStatusBarTouch(View v, MotionEvent e) {
+        int slop = Ui.dp(this, 12);
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = e.getRawX();
+                downY = e.getRawY();
+                downMoved = false;
+                shadeTriggered = false;
+                return true;
+
+            case MotionEvent.ACTION_MOVE: {
+                float dx = e.getRawX() - downX;
+                float dy = e.getRawY() - downY;
+                if (Math.hypot(dx, dy) > slop) downMoved = true;
+                // 向下滑：模拟系统下拉通知栏（右侧 40% 下滑开快捷设置）
+                if (!shadeTriggered && dy > Ui.dp(this, 16) && Math.abs(dy) > Math.abs(dx)) {
+                    shadeTriggered = true;
+                    lastTapAt = 0;
+                    int screenW = getResources().getDisplayMetrics().widthPixels;
+                    boolean rightSide = downX > screenW * 0.6f;
+                    // 临时放开热区，避免遮挡刚拉下来的通知栏顶边
+                    temporarilyHidden = true;
+                    removeStatusBarOverlay();
+                    main.removeCallbacks(restoreSb);
+                    main.postDelayed(restoreSb, 900);
+                    performGlobalAction(rightSide
+                            ? GLOBAL_ACTION_QUICK_SETTINGS
+                            : GLOBAL_ACTION_NOTIFICATIONS);
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_UP: {
+                if (shadeTriggered || downMoved) {
+                    lastTapAt = 0;
+                    return true;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastTapAt > 0 && now - lastTapAt <= 340) {
+                    lastTapAt = 0;
+                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    triggerCircleSearch();
+                } else {
+                    lastTapAt = now;
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_CANCEL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void triggerCircleSearch() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "先给圈搜开启悬浮窗权限", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        BarService.hideTemporarily(3500);
+        // 截屏前先隐藏热区（尤其开了热区预览高亮时，避免拍进截图）
+        temporarilyHidden = true;
+        removeStatusBarOverlay();
+        main.removeCallbacks(restoreSb);
+        main.postDelayed(restoreSb, 1200);
+        Intent circle = new Intent(this, CircleService.class);
+        circle.putExtra("delay_ms", 100L);
+        try {
+            startService(circle);
+        } catch (Exception e) {
+            Toast.makeText(this, "唤起圈选失败，请打开圈搜重试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---------- 键盘显隐检测 ----------
+
     boolean isImeVisibleNow() {
         return computeImeVisible();
     }
@@ -87,12 +293,6 @@ public class A11yService extends AccessibilityService {
         }
     }
 
-    /**
-     * 扫窗口清单，找输入法窗口：类型是 TYPE_INPUT_METHOD、
-     * 高度至少约 48dp、且还在屏幕范围内，就算键盘开着。
-     * 键盘收起后该窗口通常被移除，或滑到屏幕外（top 超过屏高），
-     * 两种都判为不在。悬浮键盘也在屏上，同样藏长条。
-     */
     private boolean computeImeVisible() {
         List<AccessibilityWindowInfo> windows;
         try {
@@ -129,7 +329,9 @@ public class A11yService extends AccessibilityService {
     }
 
     @Override
-    public boolean onUnbind(android.content.Intent intent) {
+    public boolean onUnbind(Intent intent) {
+        main.removeCallbacks(restoreSb);
+        removeStatusBarOverlay();
         if (instance == this) instance = null;
         notifyImeGone();
         return super.onUnbind(intent);
@@ -137,12 +339,13 @@ public class A11yService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        main.removeCallbacks(restoreSb);
+        removeStatusBarOverlay();
         if (instance == this) instance = null;
         notifyImeGone();
         super.onDestroy();
     }
 
-    /** 无障碍被关掉时报“键盘不在”，免得长条被这一路永久藏住。 */
     private void notifyImeGone() {
         lastImeVisible = false;
         ImeListener listener = imeListener;
